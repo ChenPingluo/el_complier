@@ -30,6 +30,11 @@ pub enum Op {
     // 输入输出
     Read,  // 读
     Write, // 写
+
+    // 函数调用（实验四新增）
+    Call,  // 函数调用
+    Ret,   // 函数返回
+    Param, // 传递参数（可选）
 }
 
 impl Op {
@@ -51,6 +56,9 @@ impl Op {
             Op::Jnz => "jnz",
             Op::Read => "read",
             Op::Write => "write",
+            Op::Call => "call",
+            Op::Ret => "ret",
+            Op::Param => "param",
         }
     }
 }
@@ -121,7 +129,7 @@ impl SymbolTable {
     }
 
     pub fn print(&self) {
-        println!("\n符号表");
+        println!("\n=== 符号表 ===");
         println!("常量:");
         for (name, value) in &self.consts {
             println!("  {} = {}", name, value);
@@ -139,6 +147,8 @@ pub struct CodeGen {
     quads: Vec<Quad>,
     temp_count: usize,
     symbol_table: SymbolTable,
+    func_entries: HashMap<String, usize>, // 函数名 -> 入口地址
+    func_params: HashMap<String, String>, // 函数名 -> 参数名
 }
 
 impl CodeGen {
@@ -147,6 +157,8 @@ impl CodeGen {
             quads: Vec::new(),
             temp_count: 0,
             symbol_table: SymbolTable::new(),
+            func_entries: HashMap::new(),
+            func_params: HashMap::new(),
         }
     }
 
@@ -177,10 +189,70 @@ impl CodeGen {
 
     // ========== 主入口 ==========
 
-    pub fn generate(mut self, program: &Program) -> (Vec<Quad>, SymbolTable) {
-        // 只处理主程序块（实验三不含函数）
-        self.gen_block(&program.block);
-        (self.quads, self.symbol_table)
+    pub fn generate(
+        mut self,
+        program: &Program,
+    ) -> (
+        Vec<Quad>,
+        SymbolTable,
+        HashMap<String, usize>,
+        HashMap<String, String>,
+    ) {
+        self.gen_program(program);
+        (
+            self.quads,
+            self.symbol_table,
+            self.func_entries,
+            self.func_params,
+        )
+    }
+
+    // 处理整个程序（实验四：包含函数）
+    fn gen_program(&mut self, program: &Program) {
+        // 先处理所有函数声明
+        for func in &program.block.funcs {
+            self.gen_function(func);
+        }
+
+        // 再处理主程序
+        self.gen_block_main(&program.block);
+    }
+
+    // 生成函数代码
+    fn gen_function(&mut self, func: &crate::parser::FuncDecl) {
+        // 记录函数入口地址
+        let entry = self.next_quad();
+        self.func_entries.insert(func.name.clone(), entry);
+
+        // 记录函数参数名
+        self.func_params
+            .insert(func.name.clone(), func.param.clone());
+
+        // 为函数添加局部符号
+        self.symbol_table.add_var(func.param.clone());
+
+        // 生成函数体
+        self.gen_block(&func.block);
+
+        // 函数末尾自动添加 ret，返回函数名对应的值
+        // 在EL语言中，通过 "function_name := value" 来设置返回值
+        self.emit(Op::Ret, func.name.clone(), "-".to_string(), "-".to_string());
+    }
+
+    // 处理主程序块（不处理函数声明）
+    fn gen_block_main(&mut self, block: &Block) {
+        // 处理常量声明
+        for const_decl in &block.consts {
+            self.gen_const_decl(const_decl);
+        }
+
+        // 处理变量声明
+        for var_decl in &block.vars {
+            self.gen_var_decl(var_decl);
+        }
+
+        // 处理语句（主程序体）
+        self.gen_stmt(&block.stmt);
     }
 
     // ========== 块处理 ==========
@@ -348,9 +420,14 @@ impl CodeGen {
                 result
             }
 
-            Expr::Call { .. } => {
-                // 实验三不处理函数调用
-                panic!("实验三不支持函数调用");
+            Expr::Call { name, arg } => {
+                // 实验四：处理函数调用
+                let arg_place = self.gen_expr(arg);
+                let result = self.new_temp();
+
+                // 生成调用四元式: (call, func_name, arg_place, result)
+                self.emit(Op::Call, name.clone(), arg_place, result.clone());
+                result
             }
         }
     }
@@ -373,7 +450,14 @@ impl CodeGen {
 
 // ========== 公共接口 ==========
 
-pub fn generate_ir(program: &Program) -> (Vec<Quad>, SymbolTable) {
+pub fn generate_ir(
+    program: &Program,
+) -> (
+    Vec<Quad>,
+    SymbolTable,
+    HashMap<String, usize>,
+    HashMap<String, String>,
+) {
     let codegen = CodeGen::new();
     codegen.generate(program)
 }
